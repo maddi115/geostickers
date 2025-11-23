@@ -1,0 +1,209 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Geo-Sticker Map</title>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; font-family: "Inter", sans-serif; }
+    body { display: flex; flex-direction: column; height: 100vh; background: #f5f5f5; }
+    main { flex: 1; position: relative; }
+    #map { width: 100%; height: 100%; }
+    #post-ui {
+      position: absolute; top: 20px; right: 20px; width: 260px;
+      background: rgba(255,255,255,0.97); backdrop-filter: blur(4px);
+      border-radius: 12px; padding: 16px; box-shadow: 0 4px 20px rgba(0,0,0,0.15); z-index: 9999;
+    }
+    #post-ui h2 { font-size: 15px; font-weight: 700; margin-bottom: 6px; color: #111; }
+    .note { font-size: 11px; font-weight: 600; color: #ff7a00; margin-bottom: 12px; }
+    .field-group { margin-bottom: 10px; }
+    label { font-size: 11px; font-weight: 700; color: #555; display: block; margin-bottom: 4px; }
+    input, textarea {
+      width: 100%; padding: 8px; border-radius: 6px; border: 1px solid #ccc;
+      background: #fafafa; font-size: 13px;
+    }
+    textarea { resize: none; }
+    button {
+      width: 100%; padding: 10px; margin-top: 6px; border-radius: 6px;
+      background: #111; color: #fff; font-size: 14px; font-weight: 600;
+      border: none; cursor: pointer;
+    }
+    .sticker-comment {
+      position: absolute; transform: translate(-50%, -100%); background: #fff;
+      color: #111; font-size: 12px; padding: 5px 9px; border-radius: 8px;
+      pointer-events: none; white-space: nowrap;
+    }
+    .time-ago { font-size: 10px; color: #777; margin-left: 4px; }
+    .sticker-comment b { font-weight: 700; }
+  </style>
+</head>
+<body>
+<main>
+  <div id="map"></div>
+  <div id="post-ui">
+    <form id="form">
+      <h2>Create Sticker</h2>
+      <div class="note">location needed to post</div>
+      <div class="field-group">
+        <label>Your Name (max 8 chars)</label>
+        <input id="name" type="text" maxlength="8" placeholder="Name"/>
+      </div>
+      <div class="field-group">
+        <label>Comment (max 30 chars)</label>
+        <textarea id="txt" maxlength="30" placeholder="Type something..."></textarea>
+      </div>
+      <button id="btn" type="submit">get location and paste on map</button>
+    </form>
+  </div>
+</main>
+
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script>
+const map = L.map("map", { zoomControl: false }).setView([34.0522, -118.2437], 13);
+L.tileLayer("https://basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}.png", {
+  attribution: "&copy; OpenStreetMap &copy; CARTO", maxZoom: 20
+}).addTo(map);
+
+let loc = null, hasLoc = false, ts = null, sticker = null, center = null;
+const SIZE = 32, IMG = "https://media.giphy.com/media/l0HUpt2s9Pclgt9Vm/giphy.gif", Z = 16;
+
+let voices = [];
+const loadV = () => { 
+  voices = speechSynthesis.getVoices();
+  if (voices.length) console.log("🎤 Available voices:", voices.map(v => v.name + " (" + v.lang + ")").join(", "));
+};
+if (speechSynthesis) {
+  loadV();
+  speechSynthesis.onvoiceschanged = loadV;
+  const iv = setInterval(() => { if (voices.length) clearInterval(iv); else loadV(); }, 100);
+}
+
+function reset() {
+  const last = localStorage.getItem("reset");
+  const now = new Date(), t = new Date();
+  t.setHours(3, 0, 0, 0);
+  if (!last || (now > t && parseInt(last) < t.getTime())) {
+    if (sticker) { sticker.img.remove(); sticker.mark.remove(); }
+    sticker = null; loc = null; hasLoc = false; ts = null;
+    document.getElementById("btn").textContent = "get location and paste on map";
+    localStorage.setItem("reset", Date.now());
+  }
+}
+reset();
+
+function ago(t) {
+  const d = Math.floor((Date.now() - t) / 1000);
+  let s = d < 60 ? "just now" : d < 120 ? "1 min ago" : d < 3600 ? `${Math.floor(d/60)} mins ago` : d < 7200 ? "1 hr ago" : `${Math.floor(d/3600)} hrs ago`;
+  return `(${s},today)`;
+}
+
+setInterval(() => {
+  if (!ts || !sticker) return;
+  const el = sticker.mark.getElement().querySelector(".time-ago");
+  if (el) el.textContent = ago(ts);
+}, 30000);
+
+const wait = () => new Promise(r => {
+  const ck = () => (!speechSynthesis.speaking && !speechSynthesis.pending) ? r() : setTimeout(ck, 50);
+  ck();
+});
+
+const getFemaleVoice = () => {
+  // Female voice names to look for
+  const femaleNames = ['zira', 'susan', 'samantha', 'victoria', 'karen', 'moira', 'female', 'woman', 'aria', 'jenny'];
+  
+  // Try to find a female voice
+  let v = voices.find(v => v.lang.startsWith('en') && femaleNames.some(n => v.name.toLowerCase().includes(n)));
+  
+  // Fallback: any English voice
+  if (!v) v = voices.find(v => v.lang.startsWith('en'));
+  
+  // Last resort: first voice
+  if (!v) v = voices[0];
+  
+  console.log("🎤 Selected voice:", v?.name);
+  return v;
+};
+
+async function speak(txt) {
+  if (!voices.length) voices = speechSynthesis.getVoices();
+  speechSynthesis.cancel();
+  await wait();
+  speechSynthesis.cancel();
+  await new Promise(r => setTimeout(r, 150));
+  
+  return new Promise((res, rej) => {
+    const u = new SpeechSynthesisUtterance(`. ${txt.trim()}`);
+    if (voices.length) u.voice = getFemaleVoice();
+    u.rate = 0.85; u.pitch = 1; u.volume = 1; u.lang = "en-US";
+    
+    let done = false;
+    const to = setTimeout(() => { if (!done) { done = true; speechSynthesis.cancel(); res(); } }, 15000);
+    u.onend = () => { if (!done) { done = true; clearTimeout(to); setTimeout(() => { speechSynthesis.cancel(); res(); }, 100); } };
+    u.onerror = () => { if (!done) { done = true; clearTimeout(to); speechSynthesis.cancel(); rej(); } };
+    speechSynthesis.speak(u);
+  });
+}
+
+const bounds = (c, px) => {
+  const pt = map.project(c, Z), h = px / 2;
+  return L.latLngBounds(map.unproject([pt.x - h, pt.y + h], Z), map.unproject([pt.x + h, pt.y - h], Z));
+};
+
+const labelPos = (b, m = 6) => {
+  const n = b.getNorth(), s = b.getSouth(), mid = (b.getWest() + b.getEast()) / 2;
+  const deg = (n - s) / (map.distance([s, mid], [n, mid]) || 1);
+  return L.latLng(n + m * deg, mid);
+};
+
+const mkSticker = (c, html) => {
+  if (!sticker) {
+    center = c;
+    const b = bounds(c, SIZE);
+    sticker = {
+      img: L.imageOverlay(IMG, b).addTo(map),
+      mark: L.marker(labelPos(b), {
+        icon: L.divIcon({ html: `<div class="sticker-comment">${html}</div>`, className: "", iconSize: [0,0] }),
+        interactive: false, zIndexOffset: 999
+      }).addTo(map)
+    };
+  } else {
+    const b = bounds(center, SIZE);
+    sticker.img.setBounds(b);
+    sticker.mark.setLatLng(labelPos(b));
+    sticker.mark.setIcon(L.divIcon({ html: `<div class="sticker-comment">${html}</div>`, className: "", iconSize: [0,0] }));
+  }
+};
+
+document.getElementById("form").addEventListener("submit", e => {
+  e.preventDefault();
+  const u = document.getElementById("name").value.trim() || "Anon";
+  const c = document.getElementById("txt").value.trim();
+  if (!c) return;
+  
+  ts = Date.now();
+  const html = `<b>${u}</b>: ${c} <span class="time-ago">(just now,today)</span>`;
+  const say = `${u} says ${c}`;
+  
+  if (!hasLoc) {
+    navigator.geolocation.getCurrentPosition(p => {
+      loc = { lat: p.coords.latitude, lng: p.coords.longitude };
+      hasLoc = true;
+      document.getElementById("btn").textContent = "paste on map";
+      map.setView([loc.lat, loc.lng], 17);
+      mkSticker(loc, html);
+      speak(say);
+      document.getElementById("txt").value = "";
+    }, () => {}, { enableHighAccuracy: true });
+    return;
+  }
+  
+  mkSticker(loc, html);
+  speak(say);
+  document.getElementById("txt").value = "";
+});
+</script>
+</body>
+</html>
